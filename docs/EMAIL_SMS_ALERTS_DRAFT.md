@@ -77,10 +77,12 @@ baseline-only publication was recorded from the current main inventory (173
 properties); it created no listing events, deliveries, subscriptions, or provider
 calls. Post-migration security and health advisors are clean.
 
-The established Cloudflare readiness rerun stopped at account preflight with HTTP
-401 before the Worker or database connection step; its independent cleanup
-succeeded. Re-authorize the existing staging API token, then rerun the connection
-probe. Repository/source search still finds no Quo, SendGrid, Resend, Mailgun,
+The Cloudflare token is now authorized. The live direct-pooler probe opened the
+socket and requested TLS, but the connection closed before PostgreSQL
+authentication and produced no database-side log entry. This matches the known
+workerd STARTTLS/Supavisor incompatibility. The branch now uses Cloudflare
+Hyperdrive, the documented supported Supabase path; one-time Hyperdrive
+configuration remains required before the repaired probe can run. Repository/source search still finds no Quo, SendGrid, Resend, Mailgun,
 Gmail, generic email-provider, or SMS-provider runtime configuration. Secret
 values were not read.
 
@@ -129,27 +131,25 @@ module and schema:
    - Never log destinations, tokens, message bodies, provider response bodies, or
      private subscriber records.
 
-## Current runtime authorization blocker
+## Current runtime transport dependency
 
-The repository workflow reads `CLOUDFLARE_WATCH_STAGING_TOKEN` from a
-repository-level GitHub Actions secret (the job has no GitHub Environment).
-Rotate that secret at **Repository settings → Secrets and variables → Actions**.
-Use a Cloudflare account-owned API token scoped to the existing
-`am-property-watch-registry-staging` Worker with the individual-Worker
-**Editor** role. It must not have Worker Admin or zone/route permissions; this
-workflow does not create/delete Workers or change domains/routes. In the legacy
-permission UI, the equivalent is account-restricted `Workers Scripts Write`
-plus `Workers Tail Read`.
+Create a Cloudflare Hyperdrive configuration named
+`am-property-watch-staging` against the project's Supabase **Direct connection**
+(`db.dhjgxsphgdmqxiibkiqx.supabase.co:5432`, database `postgres`, restricted
+user `property_watch_runtime`, SSL mode `require`). Add its non-secret ID as the
+repository Actions variable `CLOUDFLARE_WATCH_HYPERDRIVE_ID`.
 
-After replacement, rerun:
-https://github.com/aminvestmentswv-ux/app/actions/runs/44611495292
+Use a one-time owner token with account `Hyperdrive Write` to create the
+configuration, then revoke it. The ongoing readiness token needs only
+individual-Worker Editor and account `Hyperdrive Read`. Do not add Worker Admin,
+service-role credentials, or zone/route permissions.
 
 ## Secrets and configuration still required
 
 Use private runtime secret storage, never source files, GitHub Pages, workflow
 logs, or public variables.
 
-- Re-authorized Cloudflare staging token for the existing least-privilege runtime role.
+- Scoped Hyperdrive configuration for the existing least-privilege runtime role.
 - Destination encryption key.
 - Destination lookup pepper.
 - Token hashing/management secret.
