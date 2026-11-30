@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {createHttpAlertProvider, disabledProviders} from '../src/propertyAlertProviders.mjs';
+import {
+  createGmailAlertProvider,
+  createGoogleOAuthAccessTokenProvider,
+  createHttpAlertProvider,
+  createQuoSmsProvider,
+  disabledProviders,
+} from '../src/propertyAlertProviders.mjs';
 
 const token = 'test-provider-token-with-enough-characters';
 const base = {
@@ -106,4 +112,101 @@ test('provider failures expose only safe categories and never response bodies', 
 test('disabled provider never sends', async () => {
   await assert.rejects(disabledProviders().email.send(), error =>
     error.category === 'provider-disabled');
+});
+
+
+test('Quo adapter uses documented raw API-key auth and exact SMS body', async () => {
+  let observed;
+  const provider = createQuoSmsProvider({
+    apiKey: 'quo-test-key-with-enough-characters',
+    from: 'PNAVg2GQY7',
+    fetchImpl: async (url, options) => {
+      observed = {url, options};
+      return Response.json({data: {id: 'AC-message-1'}}, {status: 202});
+    },
+  });
+  assert.deepEqual(await provider.send({
+    destination: '+13045550100',
+    managementToken: 'm'.repeat(40),
+    delivery: {...delivery, status: 'coming-soon'},
+    idempotencyKey: 'quo-delivery-key',
+  }), {messageId: 'AC-message-1'});
+  assert.equal(observed.url, 'https://api.quo.com/v1/messages');
+  assert.equal(observed.options.headers.authorization, 'quo-test-key-with-enough-characters');
+  assert.equal(observed.options.headers['x-am-delivery-key'], 'quo-delivery-key');
+  const body = JSON.parse(observed.options.body);
+  assert.deepEqual(body.to, ['+13045550100']);
+  assert.equal(body.from, 'PNAVg2GQY7');
+  assert.match(body.content, /Reply STOP to end\.$/);
+  assert.equal(Object.hasOwn(body, 'channel'), false);
+  assert.equal(Object.hasOwn(body, 'phoneNumberId'), false);
+});
+
+test('Quo ambiguous transport or malformed success is never retryable', async () => {
+  const network = createQuoSmsProvider({
+    apiKey: 'quo-test-key-with-enough-characters',
+    fetchImpl: async () => { throw new Error('private transport detail'); },
+  });
+  await assert.rejects(network.send({
+    destination: '+13045550100', managementToken: 'm'.repeat(40),
+    delivery, idempotencyKey: 'quo-key',
+  }), error => error.category === 'delivery-unknown' &&
+    !error.message.includes('private transport detail'));
+
+  const malformed = createQuoSmsProvider({
+    apiKey: 'quo-test-key-with-enough-characters',
+    fetchImpl: async () => Response.json({data: {}}, {status: 202}),
+  });
+  await assert.rejects(malformed.send({
+    destination: '+13045550100', managementToken: 'm'.repeat(40),
+    delivery, idempotencyKey: 'quo-key',
+  }), error => error.category === 'delivery-unknown');
+});
+
+test('Gmail adapter produces RFC message with one-click unsubscribe and correlation', async () => {
+  let observed;
+  const provider = createGmailAlertProvider({
+    accessTokenProvider: async () => 'google-access-token-with-enough-characters',
+    unsubscribeBaseUrl: 'https://alerts.example/v1/subscriptions/unsubscribe',
+    fetchImpl: async (url, options) => {
+      observed = {url, options};
+      return Response.json({id: 'gmail-message-1'}, {status: 200});
+    },
+  });
+  assert.deepEqual(await provider.send({
+    destination: 'buyer@example.com',
+    managementToken: 'm'.repeat(40),
+    delivery,
+    idempotencyKey: 'gmail-delivery-key',
+  }), {messageId: 'gmail-message-1'});
+  assert.equal(observed.options.headers.authorization,
+    'Bearer google-access-token-with-enough-characters');
+  const raw = JSON.parse(observed.options.body).raw;
+  const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - raw.length % 4) % 4);
+  const message = Buffer.from(padded, 'base64').toString('utf8');
+  assert.match(message, /^From: AM Investments <aminvestmentswv@gmail\.com>/);
+  assert.match(message, /List-Unsubscribe: <https:\/\/alerts\.example\/v1\/subscriptions\/unsubscribe\?token=/);
+  assert.match(message, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
+  assert.match(message, /X-AM-Delivery-Key: gmail-delivery-key/);
+});
+
+test('Google OAuth refresh provider caches bounded access tokens', async () => {
+  let calls = 0;
+  const provider = createGoogleOAuthAccessTokenProvider({
+    clientId: 'google-client-id',
+    clientSecret: 'google-client-secret',
+    refreshToken: 'google-refresh-token',
+    fetchImpl: async (_url, options) => {
+      calls += 1;
+      assert.match(options.body, /grant_type=refresh_token/);
+      return Response.json({
+        access_token: 'google-access-token-with-enough-characters',
+        expires_in: 3600,
+      });
+    },
+    clock: () => 1_000,
+  });
+  assert.equal(await provider(), 'google-access-token-with-enough-characters');
+  assert.equal(await provider(), 'google-access-token-with-enough-characters');
+  assert.equal(calls, 1);
 });
