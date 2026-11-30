@@ -10,6 +10,7 @@ const privateWorker=x=>x?.name===name&&x?.subdomain?.enabled===false&&x?.subdoma
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const shellBindings=[{name:'WATCH_DB_PASSWORD',type:'secret_text'}];
 const probeBindings=[{name:'HYPERDRIVE',type:'hyperdrive'},...shellBindings];
+const hyperdriveIdPattern=/^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 let stage='preflight',oldVersion,rollbackPayload,tail,ws,changed=false,scheduled=false,outcome='unverified',observer;const diagnostic=diagnostics();
 async function api(url,method='GET',body,timeoutMs=30000){
  const r=await fetch(url,{method,redirect:'error',signal:AbortSignal.timeout(timeoutMs),headers:{Authorization:'Bearer '+process.env.CF_TOKEN,...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
@@ -27,7 +28,7 @@ async function verifyVersion(version,modules,expectedBindings){
  return v;
 }
 try{
- assert(process.env.CF_TOKEN);assert.match(process.env.CF_HYPERDRIVE_ID??'',/^[0-9a-f-]{36}$/i);
+ assert(process.env.CF_TOKEN);assert.match(process.env.CF_HYPERDRIVE_ID??'',hyperdriveIdPattern);
  await verifyPrivacy();
  const sched=await api(script+'/schedules');assert(Array.isArray(sched.schedules)&&sched.schedules.length===0);
  const dep=await api(script+'/deployments');const active=dep.deployments[0];assert(active?.versions?.length===1&&active.versions[0].percentage===100);
