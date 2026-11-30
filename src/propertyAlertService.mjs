@@ -271,9 +271,14 @@ export function createPropertyAlertService({
           await store.markDeliverySent(delivery.key, result.messageId);
           results.push({key: delivery.key, status: 'sent'});
         } catch (error) {
-          await store.markDeliveryFailed(delivery.key,
-            error?.category ?? 'provider-error');
-          results.push({key: delivery.key, status: 'failed'});
+          const category = error?.category ?? 'provider-error';
+          if (category === 'delivery-unknown') {
+            await store.markDeliveryUncertain(delivery.key);
+            results.push({key: delivery.key, status: 'manual-review'});
+          } else {
+            await store.markDeliveryFailed(delivery.key, category);
+            results.push({key: delivery.key, status: 'failed'});
+          }
         }
       }
       return results;
