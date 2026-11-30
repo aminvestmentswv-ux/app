@@ -16,6 +16,7 @@ create table if not exists property_alert_subscriptions (
   destination_hash text not null,
   destination_ciphertext bytea not null,
   verification_token_hash text unique,
+  verification_token_ciphertext bytea,
   management_token_hash text not null unique,
   management_token_ciphertext bytea not null,
   status text not null check (status in ('pending', 'active', 'unsubscribed')),
@@ -92,6 +93,7 @@ create table if not exists property_alert_verification_outbox (
   sent_at timestamptz,
   provider_message_id text,
   last_error_category text,
+  payload_ciphertext bytea not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
