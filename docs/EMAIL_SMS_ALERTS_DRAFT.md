@@ -60,6 +60,23 @@ is included without changing the package scripts.
   runtime role after connectivity is fixed.
 - No ChatGPT Automation currently owns a subscriber watch/send workflow.
 
+
+## November 30 environment diagnosis
+
+The connected Supabase account exposes project `AM Property Watch`
+(`dhjgxsphgdmqxiibkiqx`), but its platform status is `INACTIVE`. That explains
+the private Worker readiness probe closing during database connection setup. The
+project must be restored before the schema can be applied or a private runtime
+connection can be verified. Restoring may resume project compute/billing and is
+an owner decision.
+
+Existing Actions evidence establishes that the OneSignal app configuration and
+its push-only credential are present, and the Cloudflare staging workflow had
+enough configuration to reach the database TLS connection attempt. It does not
+establish a usable subscriber write role. Repository/source search found no Quo,
+SendGrid, Resend, Mailgun, Gmail, generic email-provider, or SMS-provider runtime
+configuration. Secret values were not read.
+
 ## Required private backend before deployment
 
 A separate, non-Pages service must implement these operations around the domain
