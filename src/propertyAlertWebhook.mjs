@@ -80,3 +80,24 @@ export function parseSmsWebhook(body) {
   if (!eventId || !from || !text) throw new Error('invalid webhook payload');
   return {eventId, from, text};
 }
+
+
+export function parseQuoMessageWebhook(body, expectedPhoneNumberId = 'PNAVg2GQY7') {
+  let event;
+  try { event = JSON.parse(body); } catch { throw new Error('invalid webhook JSON'); }
+  const message = event?.data?.object;
+  if (event?.object !== 'event' || event?.type !== 'message.received' ||
+      typeof event.id !== 'string' || !/^EV[A-Za-z0-9]+$/.test(event.id) ||
+      message?.object !== 'message' || message?.direction !== 'incoming' ||
+      message?.phoneNumberId !== expectedPhoneNumberId ||
+      typeof message.from !== 'string' || !/^\+[1-9]\d{7,14}$/.test(message.from) ||
+      typeof message.text !== 'string' || !message.text.trim() ||
+      message.text.length > 80) {
+    throw new Error('invalid Quo webhook payload');
+  }
+  return {
+    eventId: event.id,
+    from: message.from,
+    text: message.text.trim(),
+  };
+}
