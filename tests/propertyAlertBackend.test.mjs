@@ -33,7 +33,9 @@ function pending(overrides = {}) {
     destinationHash: 'sha256:destination',
     destinationCiphertext: 'encrypted:destination',
     verificationTokenHash: 'sha256:verify',
+    verificationTokenCiphertext: 'encrypted:verify',
     managementTokenHash: 'sha256:manage',
+    managementTokenCiphertext: 'encrypted:manage',
     consentedAt: now,
     source: 'buyer-site',
   });
