@@ -22,3 +22,13 @@ test('live probe binds Hyperdrive only for the temporary version',async()=>{
  assert.match(s,/bindings:\[\.\.\.rollbackPayload\.bindings,\{name:'HYPERDRIVE'/);
  assert.doesNotMatch(s,/rollbackPayload=\{[^\n]*HYPERDRIVE/);
 });
+
+test('Hyperdrive ID accepts exact compact or canonical UUID and rejects malformed values',async()=>{
+ const s=await readFile(new URL('run.mjs',import.meta.url),'utf8');
+ const match=s.match(/const hyperdriveIdPattern=(\/\^\(\?:\[0-9a-f\]\{32\}\|\[0-9a-f\]\{8\}[^;]+\/i);/);
+ assert(match,'runtime Hyperdrive ID pattern is present');
+ const pattern=Function('return '+match[1])();
+ assert(pattern.test('0123456789abcdef0123456789abcdef'));
+ assert(pattern.test('01234567-89ab-cdef-0123-456789abcdef'));
+ for(const value of ['','0123456789abcdef0123456789abcde','g123456789abcdef0123456789abcdef','01234567-89ab-cdef-0123-456789abcdef-','0123456789abcdef0123456789abcdef00']) assert.equal(pattern.test(value),false);
+});
