@@ -129,6 +129,21 @@ module and schema:
    - Never log destinations, tokens, message bodies, provider response bodies, or
      private subscriber records.
 
+## Current runtime authorization blocker
+
+The repository workflow reads `CLOUDFLARE_WATCH_STAGING_TOKEN` from a
+repository-level GitHub Actions secret (the job has no GitHub Environment).
+Rotate that secret at **Repository settings → Secrets and variables → Actions**.
+Use a Cloudflare account-owned API token scoped to the existing
+`am-property-watch-registry-staging` Worker with the individual-Worker
+**Editor** role. It must not have Worker Admin or zone/route permissions; this
+workflow does not create/delete Workers or change domains/routes. In the legacy
+permission UI, the equivalent is account-restricted `Workers Scripts Write`
+plus `Workers Tail Read`.
+
+After replacement, rerun:
+https://github.com/aminvestmentswv-ux/app/actions/runs/44611495292
+
 ## Secrets and configuration still required
 
 Use private runtime secret storage, never source files, GitHub Pages, workflow
