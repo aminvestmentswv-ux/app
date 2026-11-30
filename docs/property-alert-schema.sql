@@ -17,6 +17,7 @@ create table if not exists property_alert_subscriptions (
   destination_ciphertext bytea not null,
   verification_token_hash text unique,
   management_token_hash text not null unique,
+  management_token_ciphertext bytea not null,
   status text not null check (status in ('pending', 'active', 'unsubscribed')),
   consent_version text not null,
   consent_text text not null,
@@ -68,6 +69,33 @@ create table if not exists property_alert_consent_events (
 
 create index if not exists property_alert_consent_events_subscription
   on property_alert_consent_events (subscription_id, occurred_at desc);
+
+create table if not exists property_alert_provider_events (
+  event_id text primary key,
+  channel text not null check (channel in ('email', 'sms')),
+  event_type text not null,
+  received_at timestamptz not null,
+  payload_hash text not null,
+  processed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists property_alert_verification_outbox (
+  id uuid primary key,
+  subscription_id uuid not null references property_alert_subscriptions(id),
+  idempotency_key text not null unique,
+  channel text not null check (channel in ('email', 'sms')),
+  state text not null check (state in ('queued', 'claimed', 'sent', 'failed', 'cancelled')),
+  attempt_count integer not null default 0 check (attempt_count >= 0 and attempt_count <= 8),
+  available_at timestamptz not null default now(),
+  claimed_at timestamptz,
+  sent_at timestamptz,
+  provider_message_id text,
+  last_error_category text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 
 create table if not exists property_alert_publications (
   publication_id text primary key,
