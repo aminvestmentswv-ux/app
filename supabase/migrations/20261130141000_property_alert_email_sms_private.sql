@@ -126,7 +126,7 @@ create table property_watch.property_alert_deliveries (
   subscription_id uuid not null references property_watch.property_alert_subscriptions(id),
   listing_event_id text not null references property_watch.property_alert_listing_events(id),
   channel text not null check (channel in ('email', 'sms')),
-  state text not null check (state in ('queued', 'claimed', 'sent', 'failed', 'cancelled-unsubscribed')),
+  state text not null check (state in ('queued', 'claimed', 'sent', 'failed', 'manual-review', 'cancelled-unsubscribed')),
   attempt_count integer not null default 0 check (attempt_count between 0 and 8),
   available_at timestamptz not null default now(),
   claimed_at timestamptz,
