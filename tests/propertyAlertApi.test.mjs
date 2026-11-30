@@ -23,6 +23,7 @@ function fakeService(overrides = {}) {
     unsubscribeByManagementToken: async token => token === 'manage',
     receiveSms: async event => calls.push(['sms', event]),
     receiveEmailEvent: async event => calls.push(['email', event]),
+    processCurrentVerifiedPublication: async value => calls.push(['publication', value]),
     ...overrides,
   };
 }
@@ -167,4 +168,26 @@ test('unknown routes and oversized subscription bodies fail closed', async () =>
   }));
   assert.equal(response.status, 400);
   assert.equal(service.calls.length, 0);
+});
+
+test('signed verified-inventory handoff reaches transition service without enabling sends', async () => {
+  const service = fakeService();
+  const api = createPropertyAlertApi({service, smsWebhookSecret: secret,
+    emailWebhookSecret: secret, inventoryWebhookSecret: secret, now: () => nowMs});
+  const payload = {
+    publicationId: 'commit-123', occurredAt: '2026-11-30T12:00:00Z',
+    sourceUrl: 'https://app.aminvestmentswv.com/properties.json', inventoryHash: 'sha256:123',
+    properties: [{id: 'bluebell', status: 'available', address: '5115 Bluebell Drive'}],
+  };
+  const body = JSON.stringify(payload);
+  const signature = await signWebhookForTest(body, timestamp, secret);
+  const response = await api.fetch(new Request('https://alerts.invalid/v1/inventory/publications', {
+    method: 'POST', headers: {'x-am-timestamp': timestamp, 'x-am-signature': signature}, body,
+  }));
+  assert.equal(response.status, 202);
+  assert.deepEqual(service.calls[0], ['publication', {
+    currentProperties: payload.properties, publicationId: payload.publicationId,
+    occurredAt: payload.occurredAt, sourceUrl: payload.sourceUrl,
+    inventoryHash: payload.inventoryHash,
+  }]);
 });

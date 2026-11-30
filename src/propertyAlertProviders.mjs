@@ -131,15 +131,22 @@ function validateDeliveryRequest({destination, managementToken, idempotencyKey})
   }
 }
 
+function verificationUrl(base, token) {
+  return base + (base.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+}
+
 export function createQuoSmsProvider({
   apiKey,
   from = 'PNAVg2GQY7',
   endpoint = 'https://api.quo.com/v1/messages',
+  confirmationBaseUrl,
   fetchImpl = fetch,
   timeoutMs = 20_000,
 }) {
   const target = requireHttps(endpoint, 'Quo endpoint');
   const token = requireToken(apiKey);
+  const confirmationBase = confirmationBaseUrl
+    ? requireHttps(confirmationBaseUrl, 'confirmation base URL') : null;
   if (!/^PN[A-Za-z0-9]+$/.test(from) && !/^\+[1-9]\d{7,14}$/.test(from)) {
     throw new TypeError('Quo sender must be a phone-number ID or E.164 number');
   }
@@ -181,6 +188,33 @@ export function createQuoSmsProvider({
         throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
       }
       return {messageId};
+    },
+    async sendVerification(request) {
+      validateDeliveryRequest({...request, managementToken: request.managementToken});
+      if (!confirmationBase || typeof request.verificationToken !== 'string' ||
+          request.verificationToken.length < 32 || !/^\+[1-9]\d{7,14}$/.test(request.destination)) {
+        throw Object.assign(new Error('invalid verification request'), {category: 'invalid-request'});
+      }
+      const response = await providerFetch(fetchImpl, target, {
+        method: 'POST',
+        headers: {authorization: token, 'content-type': 'application/json',
+          'x-am-delivery-key': request.idempotencyKey},
+        body: JSON.stringify({
+          content: `Confirm AM Investments property alerts: ${verificationUrl(confirmationBase, request.verificationToken)} Reply STOP to end.`,
+          from, to: [request.destination],
+        }),
+      }, timeoutMs);
+      if (!response.ok) throw Object.assign(new Error('provider request failed'), {
+        category: safeProviderFailure(response.status),
+      });
+      let data;
+      try { data = await response.json(); } catch {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      if (typeof data?.data?.id !== 'string' || !data.data.id || data.data.id.length > 300) {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      return {messageId: data.data.id};
     },
   };
 }
@@ -247,11 +281,14 @@ export function createGmailAlertProvider({
   from = 'aminvestmentswv@gmail.com',
   endpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
   unsubscribeBaseUrl,
+  confirmationBaseUrl,
   fetchImpl = fetch,
   timeoutMs = 20_000,
 }) {
   const target = requireHttps(endpoint, 'Gmail endpoint');
   const unsubscribeBase = requireHttps(unsubscribeBaseUrl, 'unsubscribe base URL');
+  const confirmationBase = confirmationBaseUrl
+    ? requireHttps(confirmationBaseUrl, 'confirmation base URL') : null;
   if (typeof accessTokenProvider !== 'function') throw new TypeError('access token provider is required');
   if (!/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(from)) {
     throw new TypeError('Gmail sender is invalid');
@@ -293,6 +330,40 @@ export function createGmailAlertProvider({
           category: safeProviderFailure(response.status),
         });
       }
+      let payload;
+      try { payload = await response.json(); } catch {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      if (typeof payload?.id !== 'string' || !payload.id || payload.id.length > 300) {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      return {messageId: payload.id};
+    },
+    async sendVerification(request) {
+      validateDeliveryRequest({...request, managementToken: request.managementToken});
+      if (!confirmationBase || typeof request.verificationToken !== 'string' || request.verificationToken.length < 32 ||
+          !/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(request.destination)) {
+        throw Object.assign(new Error('invalid verification request'), {category: 'invalid-request'});
+      }
+      const confirm = verificationUrl(confirmationBase, request.verificationToken);
+      const unsubscribe = verificationUrl(unsubscribeBase, request.managementToken);
+      const message = [
+        `From: AM Investments <${from}>`, `To: ${request.destination}`,
+        'Subject: Confirm your AM Investments property alerts', 'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8', `List-Unsubscribe: <${unsubscribe}>`,
+        'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+        `X-AM-Delivery-Key: ${request.idempotencyKey}`, '',
+        `Confirm your property alerts: ${confirm}\r\n\r\nUnsubscribe: ${unsubscribe}`,
+      ].join('\r\n');
+      const response = await providerFetch(fetchImpl, target, {
+        method: 'POST',
+        headers: {authorization: 'Bearer ' + requireToken(await accessTokenProvider()),
+          'content-type': 'application/json'},
+        body: JSON.stringify({raw: encodeBase64Url(message)}),
+      }, timeoutMs);
+      if (!response.ok) throw Object.assign(new Error('provider request failed'), {
+        category: safeProviderFailure(response.status),
+      });
       let payload;
       try { payload = await response.json(); } catch {
         throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});

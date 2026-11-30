@@ -12,10 +12,11 @@ function memoryStore() {
     deliveries: [],
     cancelled: [],
     uncertain: [],
+    verificationUncertain: [],
     publications: [],
   };
   const transaction = async callback => callback({
-    replacePendingSubscription: async item => state.subscriptions.set(item.id, item),
+    replacePendingSubscription: async item => { state.subscriptions.set(item.id, item); return item; },
     updateSubscription: async item => state.subscriptions.set(item.id, item),
     appendConsentEvent: async item => state.consent.push(item),
     enqueueVerification: async item => state.verification.push(item),
@@ -27,6 +28,7 @@ function memoryStore() {
   return {
     state,
     ready: async () => true,
+    deliveryEnabled: async () => true,
     transaction,
     isVerifiedProperty: async id => id === 'bluebell',
     findByVerificationTokenHash: async hash =>
@@ -46,11 +48,16 @@ function memoryStore() {
       [...state.subscriptions.values()].filter(item => item.status === 'active'),
     hasPublicationBaseline: async () => state.publications.length > 0,
     saveVerifiedPublication: async value => { state.publications.push(value); return value; },
+    latestVerifiedProperties: async () => state.publications.at(-1)?.currentProperties ?? null,
     claimDeliveries: async () => state.deliveries,
     cancelDelivery: async key => state.cancelled.push(key),
     markDeliverySent: async () => {},
     markDeliveryFailed: async () => {},
     markDeliveryUncertain: async key => state.uncertain.push(key),
+    claimVerifications: async () => state.verification,
+    markVerificationSent: async () => {},
+    markVerificationFailed: async () => {},
+    markVerificationUncertain: async key => state.verificationUncertain.push(key),
   };
 }
 
@@ -246,4 +253,32 @@ test('ambiguous provider outcome is quarantined and never reported retryable', a
     {key: 'delivery-uncertain', status: 'manual-review'},
   ]);
   assert.deepEqual(store.state.uncertain, ['delivery-uncertain']);
+});
+
+test('verification outbox sends only behind gates and quarantines unknown outcomes', async () => {
+  const store = memoryStore();
+  const crypto = fakeCryptography();
+  await store.transaction(async tx => tx.replacePendingSubscription({
+    id: 'sub-verify', channel: 'sms', scope: 'all', propertyId: null,
+    statuses: ['available'], destinationHash: 'hash:+13045550100',
+    destinationCiphertext: 'enc:+13045550100', status: 'pending',
+  }));
+  store.state.verification.push({
+    key: 'verify-key', subscriptionId: 'sub-verify', channel: 'sms',
+    payloadCiphertext: 'enc:' + JSON.stringify({
+      verificationToken: 'v'.repeat(40), managementToken: 'm'.repeat(40),
+    }),
+  });
+  const service = createPropertyAlertService({
+    store, cryptography: crypto,
+    providers: {sms: {sendVerification: async () => {
+      throw Object.assign(new Error('unknown'), {category: 'delivery-unknown'});
+    }}},
+    deliveryGates: {mode: 'production', baselineVerified: true, storageVerified: true,
+      optOutWebhookVerified: true, providerVerified: true, targetedTestAuthorized: true},
+  });
+  assert.deepEqual(await service.deliverVerifications(), [
+    {key: 'verify-key', status: 'manual-review'},
+  ]);
+  assert.deepEqual(store.state.verificationUncertain, ['verify-key']);
 });

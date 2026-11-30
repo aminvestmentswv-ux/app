@@ -120,6 +120,7 @@ test('Quo adapter uses documented raw API-key auth and exact SMS body', async ()
   const provider = createQuoSmsProvider({
     apiKey: 'quo-test-key-with-enough-characters',
     from: 'PNAVg2GQY7',
+    confirmationBaseUrl: 'https://alerts.example/v1/subscriptions/confirm',
     fetchImpl: async (url, options) => {
       observed = {url, options};
       return Response.json({data: {id: 'AC-message-1'}}, {status: 202});
@@ -140,6 +141,24 @@ test('Quo adapter uses documented raw API-key auth and exact SMS body', async ()
   assert.match(body.content, /Reply STOP to end\.$/);
   assert.equal(Object.hasOwn(body, 'channel'), false);
   assert.equal(Object.hasOwn(body, 'phoneNumberId'), false);
+});
+
+test('Quo verification message uses the confirmation token and STOP disclosure', async () => {
+  let body;
+  const provider = createQuoSmsProvider({
+    apiKey: 'quo-test-key-with-enough-characters',
+    confirmationBaseUrl: 'https://alerts.example/v1/subscriptions/confirm',
+    fetchImpl: async (_url, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({data: {id: 'AC-verify-1'}}, {status: 202});
+    },
+  });
+  assert.deepEqual(await provider.sendVerification({
+    destination: '+13045550100', verificationToken: 'v'.repeat(40),
+    managementToken: 'm'.repeat(40), idempotencyKey: 'verify-key',
+  }), {messageId: 'AC-verify-1'});
+  assert.match(body.content, /subscriptions\/confirm\?token=/);
+  assert.match(body.content, /Reply STOP to end/);
 });
 
 test('Quo ambiguous transport or malformed success is never retryable', async () => {
@@ -168,6 +187,7 @@ test('Gmail adapter produces RFC message with one-click unsubscribe and correlat
   const provider = createGmailAlertProvider({
     accessTokenProvider: async () => 'google-access-token-with-enough-characters',
     unsubscribeBaseUrl: 'https://alerts.example/v1/subscriptions/unsubscribe',
+    confirmationBaseUrl: 'https://alerts.example/v1/subscriptions/confirm',
     fetchImpl: async (url, options) => {
       observed = {url, options};
       return Response.json({id: 'gmail-message-1'}, {status: 200});

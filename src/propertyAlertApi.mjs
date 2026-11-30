@@ -45,11 +45,11 @@ function safeOrigin(request, allowedOrigin) {
   return origin;
 }
 
-async function rawBody(request) {
+async function rawBody(request, limit = JSON_LIMIT) {
   const length = Number(request.headers.get('content-length') ?? 0);
-  if (Number.isFinite(length) && length > JSON_LIMIT) throw new Error('body too large');
+  if (Number.isFinite(length) && length > limit) throw new Error('body too large');
   const body = await request.text();
-  if (body.length > JSON_LIMIT) throw new Error('body too large');
+  if (body.length > limit) throw new Error('body too large');
   return body;
 }
 
@@ -89,6 +89,7 @@ export function createPropertyAlertApi({
   allowedCarrotOrigin = ['https://aminvestmentswv.com', 'https://www.aminvestmentswv.com'],
   smsWebhookSecret,
   emailWebhookSecret,
+  inventoryWebhookSecret,
   now = () => Date.now(),
 }) {
   if (!service) throw new TypeError('service is required');
@@ -209,6 +210,33 @@ export function createPropertyAlertApi({
           return json({status: 'accepted'}, 202);
         } catch {
           return json({error: 'invalid webhook'}, 401);
+        }
+      }
+
+      if (request.method === 'POST' && url.pathname === '/v1/inventory/publications') {
+        try {
+          const body = await rawBody(request, 1_048_576);
+          await verifySignedWebhook({body, headers: request.headers,
+            secret: inventoryWebhookSecret, nowMs: now()});
+          const payload = JSON.parse(body);
+          if (!payload || !Array.isArray(payload.properties) || payload.properties.length > 2000 ||
+              typeof payload.publicationId !== 'string' || payload.publicationId.length > 160 ||
+              typeof payload.occurredAt !== 'string' || payload.occurredAt.length > 80 ||
+              typeof payload.sourceUrl !== 'string' ||
+              payload.sourceUrl !== 'https://app.aminvestmentswv.com/properties.json' ||
+              typeof payload.inventoryHash !== 'string' || payload.inventoryHash.length > 160) {
+            throw new Error('invalid verified publication');
+          }
+          await service.processCurrentVerifiedPublication({
+            currentProperties: payload.properties,
+            publicationId: payload.publicationId,
+            occurredAt: payload.occurredAt,
+            sourceUrl: payload.sourceUrl,
+            inventoryHash: payload.inventoryHash,
+          });
+          return json({status: 'accepted'}, 202);
+        } catch {
+          return json({error: 'invalid verified publication'}, 401);
         }
       }
 

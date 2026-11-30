@@ -83,9 +83,9 @@ export function createPropertyAlertService({
       });
 
       await store.transaction(async transaction => {
-        await transaction.replacePendingSubscription(pending);
+        const persisted = await transaction.replacePendingSubscription(pending);
         await transaction.appendConsentEvent({
-          subscriptionId: id,
+          subscriptionId: persisted.id,
           action: 'requested',
           occurredAt: now,
           consentVersion: pending.consentVersion,
@@ -94,15 +94,17 @@ export function createPropertyAlertService({
           sourceIpHash: pending.sourceIpHash,
           userAgentHash: pending.userAgentHash,
         });
-        await transaction.enqueueVerification({
-          subscriptionId: id,
-          channel: pending.channel,
-          idempotencyKey: `verify:v1:${id}:${pending.verificationTokenHash}`,
-          payloadCiphertext: await cryptography.encrypt(JSON.stringify({
-            verificationToken,
-            managementToken,
-          })),
-        });
+        if (persisted.verificationRequired !== false) {
+          await transaction.enqueueVerification({
+            subscriptionId: persisted.id,
+            channel: pending.channel,
+            idempotencyKey: `verify:v1:${persisted.id}:${pending.verificationTokenHash}`,
+            payloadCiphertext: await cryptography.encrypt(JSON.stringify({
+              verificationToken,
+              managementToken,
+            })),
+          });
+        }
       });
       // No raw destination, tokens, or record-existence information leaves the service.
       return {status: 'pending-verification'};
@@ -251,8 +253,18 @@ export function createPropertyAlertService({
       });
     },
 
+    async processCurrentVerifiedPublication({
+      currentProperties, publicationId, occurredAt, sourceUrl, inventoryHash,
+    }) {
+      const previousProperties = await store.latestVerifiedProperties();
+      if (!Array.isArray(previousProperties)) throw new Error('verified baseline is missing');
+      return this.processVerifiedPublication({previousProperties, currentProperties,
+        publicationId, occurredAt, sourceUrl, inventoryHash});
+    },
+
     async deliverDue(limit = 25) {
-      assertDeliveryGate(deliveryGates);
+      assertDeliveryGate({...deliveryGates,
+        storageVerified: deliveryGates.storageVerified === true && await store.deliveryEnabled()});
       const claimed = await store.claimDeliveries(limit);
       const results = [];
       for (const delivery of claimed) {
@@ -283,6 +295,45 @@ export function createPropertyAlertService({
           } else {
             await store.markDeliveryFailed(delivery.key, category);
             results.push({key: delivery.key, status: 'failed'});
+          }
+        }
+      }
+      return results;
+    },
+
+    async deliverVerifications(limit = 25) {
+      assertDeliveryGate({...deliveryGates,
+        storageVerified: deliveryGates.storageVerified === true && await store.deliveryEnabled()});
+      const claimed = await store.claimVerifications(limit);
+      const results = [];
+      for (const item of claimed) {
+        const subscription = await store.findSubscriptionById(item.subscriptionId);
+        if (!subscription || subscription.status !== 'pending') {
+          await store.markVerificationFailed(item.key, 'subscription-not-pending');
+          results.push({key: item.key, status: 'failed'});
+          continue;
+        }
+        try {
+          const destination = await cryptography.decrypt(subscription.destinationCiphertext);
+          const payload = JSON.parse(await cryptography.decrypt(item.payloadCiphertext));
+          if (typeof payload.verificationToken !== 'string' ||
+              typeof payload.managementToken !== 'string') throw new Error('invalid-request');
+          const provider = providers[item.channel];
+          if (!provider?.sendVerification) throw new Error('provider-unavailable');
+          const result = await provider.sendVerification({
+            destination, verificationToken: payload.verificationToken,
+            managementToken: payload.managementToken, idempotencyKey: item.key,
+          });
+          await store.markVerificationSent(item.key, result.messageId);
+          results.push({key: item.key, status: 'sent'});
+        } catch (error) {
+          const category = error?.category ?? 'provider-error';
+          if (category === 'delivery-unknown') {
+            await store.markVerificationUncertain(item.key);
+            results.push({key: item.key, status: 'manual-review'});
+          } else {
+            await store.markVerificationFailed(item.key, category);
+            results.push({key: item.key, status: 'failed'});
           }
         }
       }
