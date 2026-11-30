@@ -1,34 +1,44 @@
 # Private database readiness probe
+
 Not the watch enrollment API. No notification sender. HTTP always returns 503.
-Only a Cloudflare scheduled event matching one exact UTC minute and a 60-second
-wall-clock window can use the encrypted WATCH_DB_PASSWORD binding. It connects
-only to the owner-provided shared pooler and restricted property_watch_runtime
-login, with TLS certificate verification and bounded connect/query timeouts.
-Queries run sequentially in a READ ONLY transaction. Only fixed pass/fail markers
-are logged. Neither errors, SQL results, tail data nor credentials are printed.
 
-The Actions harness inherits the secret from the deployed disabled-shell version,
-never reads its value, and verifies private URL flags before and after deployment.
-A temporary dated Cron trigger waits 20 minutes for propagation. It is removed
-and the original disabled shell restored, including an independent always-run
-cleanup step. The minute gate also fails closed if interrupted before cleanup.
-A schedule can remain after infrastructure loss; inspect and remove it rather
-than claiming cleanup based only on attempted actions.
+## Supported database transport
 
-Tests: node --test probe.test.mjs; node build.mjs 0; test bundle without credentials.
-Do not rerun while another operator edits staging. Never change production alert
-pause or expose a public route to test this. This read-only probe verifies login
-and permissions metadata, not enrollment mutations or subscriber delivery.
+The probe uses a temporary Cloudflare Hyperdrive binding. Direct workerd STARTTLS
+to the Supabase Supavisor pooler is intentionally unsupported here: the socket
+opens and TLS is requested, but the origin closes before PostgreSQL authentication.
+Hyperdrive is Cloudflare's documented Supabase path and owns the verified
+TLS connection to the database; the Worker uses the binding-local connection
+string with client SSL disabled.
 
-Diagnostics revision: ws trace-v1 client now sends heartbeat pings and terminates explicitly after awaited cleanup. Fixed EVENT/STARTED/SKIPPED and connection/query/check failure categories distinguish invocation, transport, and database issues without logging errors or results. Schedule removal tolerates short metadata propagation delay. No broader permissions or exposure added.
+One-time setup:
 
-## Metadata-read visibility guard (offline revision, not yet deployed)
-Version POST is never retried by the visibility helper. Only the exact version GET
-may retry HTTP 404, at most five attempts within a ten-second wall-clock budget.
-Each request abort timeout uses the remaining budget. Other statuses, malformed
-JSON, timeout/network failures, exact-content mismatches, or an active deployment
-identity mismatch fail closed. Both ordinary and independent cleanup use the
-same helper and retain module, encrypted-binding and public-URL checks. A success
-also requires that the expected version is the sole 100% active deployment.
-This handles a possible transient visibility failure; it does not establish that
-Cloudflare's observed metadata 404 was caused by propagation.
+1. Create a Hyperdrive configuration named `am-property-watch-staging` using the
+   Supabase **Direct connection**, not its transaction pooler:
+   - host `db.dhjgxsphgdmqxiibkiqx.supabase.co`
+   - port `5432`
+   - database `postgres`
+   - user `property_watch_runtime`
+   - the restricted role password
+   - PostgreSQL SSL mode `require`
+2. Add repository Actions variable `CLOUDFLARE_WATCH_HYPERDRIVE_ID` containing
+   only the returned configuration ID. It is an identifier, not a credential.
+3. The GitHub Actions API token needs individual-Worker Editor plus account
+   Hyperdrive Read to attach the existing configuration. Hyperdrive creation is
+   a separate owner action requiring account Hyperdrive Write; do not keep that
+   broader permission on the readiness token.
+4. Rerun the readiness workflow. The temporary probe version receives the binding;
+   rollback restores the disabled shell without it.
+
+The dated probe connects only through `env.HYPERDRIVE.connectionString` and runs
+sequential queries inside a READ ONLY transaction. It verifies the restricted
+role, locked schema/settings/auth access, and paused delivery. Only fixed
+pass/fail markers are logged. Neither errors, SQL results, tail data nor
+credentials are printed.
+
+The Actions harness verifies private URL flags before and after deployment. A
+temporary dated Cron trigger waits 20 minutes for propagation, then is removed.
+The original disabled shell is restored and an independent always-run cleanup
+checks schedules, tails and shell metadata. Never rerun while another operator
+edits staging. This is a connection/privilege check only; it cannot enroll a
+subscriber or send a notification.

@@ -13,4 +13,22 @@ test('active deployment requires exact sole version and 100%',()=>{assertActiveD
 // Static integration gates supplement injected GET behavior tests above. No live API.
 import {readFile}from'node:fs/promises';
 test('both live paths route only version GET through shared retry',async()=>{for(const name of ['run.mjs','cleanup.mjs']){const s=await readFile(new URL(name,import.meta.url),'utf8');assert.match(s,/import \{readVersion,assertActiveDeployment\} from '\.\/metadata\.mjs'/);assert(s.includes("readVersion(api,base+'/versions/'"));assert.match(s,/AbortSignal\.timeout\(timeoutMs\)/);assert.match(s,/e\.status=r\.status/);assert.match(s,/assertActiveDeployment\(await api\(script\+'\/deployments'\),/);assert.match(s,/assert\.deepEqual\([vr]\.modules,/);assert.match(s,/WATCH_DB_PASSWORD',type:'secret_text'/);assert.match(s,/assert\.equal\(\([vr]\.urls\?\?\[\]\)\.length,0\)/);assert.match(s,/previews_enabled/);assert.doesNotMatch(s,/readVersion\([^\n]*POST/);}});
-test('probe cannot arm before version and privacy verification',async()=>{const s=await readFile(new URL('run.mjs',import.meta.url),'utf8');const check=s.indexOf('await verifyVersion(v.id,modules);await verifyPrivacy();');const arm=s.indexOf("stage='arm-one-minute-readonly-probe'");assert(check>0&&arm>check);assert.match(s,/finally\{/);assert.match(s,/if\(changed&&rollbackPayload\)/);});
+test('probe cannot arm before version and privacy verification',async()=>{const s=await readFile(new URL('run.mjs',import.meta.url),'utf8');const check=s.indexOf('await verifyVersion(v.id,modules,probeBindings);await verifyPrivacy();');const arm=s.indexOf("stage='arm-one-minute-readonly-probe'");assert(check>0&&arm>check);assert.match(s,/finally\{/);assert.match(s,/if\(changed&&rollbackPayload\)/);});
+
+test('live probe binds Hyperdrive only for the temporary version',async()=>{
+ const s=await readFile(new URL('run.mjs',import.meta.url),'utf8');
+ assert.match(s,/CF_HYPERDRIVE_ID/);
+ assert.match(s,/name:'HYPERDRIVE',type:'hyperdrive'/);
+ assert.match(s,/bindings:\[\.\.\.rollbackPayload\.bindings,\{name:'HYPERDRIVE'/);
+ assert.doesNotMatch(s,/rollbackPayload=\{[^\n]*HYPERDRIVE/);
+});
+
+test('Hyperdrive ID accepts exact compact or canonical UUID and rejects malformed values',async()=>{
+ const s=await readFile(new URL('run.mjs',import.meta.url),'utf8');
+ const match=s.match(/const hyperdriveIdPattern=(\/\^\(\?:\[0-9a-f\]\{32\}\|\[0-9a-f\]\{8\}[^;]+\/i);/);
+ assert(match,'runtime Hyperdrive ID pattern is present');
+ const pattern=Function('return '+match[1])();
+ assert(pattern.test('0123456789abcdef0123456789abcdef'));
+ assert(pattern.test('01234567-89ab-cdef-0123-456789abcdef'));
+ for(const value of ['','0123456789abcdef0123456789abcde','g123456789abcdef0123456789abcdef','01234567-89ab-cdef-0123-456789abcdef-','0123456789abcdef0123456789abcdef00']) assert.equal(pattern.test(value),false);
+});
