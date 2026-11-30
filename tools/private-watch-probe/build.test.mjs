@@ -22,3 +22,11 @@ test('actual production build uses shared reviewed runtime conditions',async()=>
  assert.deepEqual(bundleOptions.conditions,['workerd']);
  assert(bundleOptions.external.includes('cloudflare:sockets'));
 });
+
+test('deployed probe uses Hyperdrive binding and never reads the database password',async()=>{
+ const source=await readFile('worker.mjs','utf8');
+ assert.match(source,/env\.HYPERDRIVE\?\.connectionString/);
+ assert.match(source,/ssl:false/);
+ assert.doesNotMatch(source,/WATCH_DB_PASSWORD/);
+ assert.doesNotMatch(source,/pooler\.supabase\.com/);
+});
