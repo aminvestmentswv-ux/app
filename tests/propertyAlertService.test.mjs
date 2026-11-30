@@ -11,6 +11,7 @@ function memoryStore() {
     providerEvents: new Set(),
     deliveries: [],
     cancelled: [],
+    uncertain: [],
     publications: [],
   };
   const transaction = async callback => callback({
@@ -49,6 +50,7 @@ function memoryStore() {
     cancelDelivery: async key => state.cancelled.push(key),
     markDeliverySent: async () => {},
     markDeliveryFailed: async () => {},
+    markDeliveryUncertain: async key => state.uncertain.push(key),
   };
 }
 
@@ -209,4 +211,39 @@ test('initial verified inventory establishes a no-send baseline exactly once', a
   assert.deepEqual(baseline.events, []);
   assert.deepEqual(baseline.deliveries, []);
   await assert.rejects(service.establishNoSendBaseline(value), /already exists/);
+});
+
+test('ambiguous provider outcome is quarantined and never reported retryable', async () => {
+  const store = memoryStore();
+  const crypto = fakeCryptography();
+  await store.transaction(async tx => {
+    const pending = {
+      id: 'sub-uncertain', channel: 'sms', scope: 'all', propertyId: null,
+      statuses: ['available'], destinationHash: 'hash:+13045550100',
+      destinationCiphertext: 'enc:+13045550100',
+      managementTokenCiphertext: 'enc:mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm',
+      status: 'active', verifiedAt: '2026-11-30T12:00:00Z',
+      unsubscribedAt: null,
+    };
+    await tx.replacePendingSubscription(pending);
+  });
+  store.state.deliveries.push({
+    key: 'delivery-uncertain', subscriptionId: 'sub-uncertain', channel: 'sms',
+    propertyId: 'bluebell', status: 'available', address: '5115 Bluebell Drive',
+  });
+  const service = createPropertyAlertService({
+    store,
+    cryptography: crypto,
+    providers: {sms: {send: async () => {
+      throw Object.assign(new Error('unknown'), {category: 'delivery-unknown'});
+    }}},
+    deliveryGates: {
+      mode: 'production', baselineVerified: true, storageVerified: true,
+      optOutWebhookVerified: true, providerVerified: true, targetedTestAuthorized: true,
+    },
+  });
+  assert.deepEqual(await service.deliverDue(), [
+    {key: 'delivery-uncertain', status: 'manual-review'},
+  ]);
+  assert.deepEqual(store.state.uncertain, ['delivery-uncertain']);
 });
