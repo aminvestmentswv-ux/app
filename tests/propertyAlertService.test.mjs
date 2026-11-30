@@ -11,6 +11,7 @@ function memoryStore() {
     providerEvents: new Set(),
     deliveries: [],
     cancelled: [],
+    publications: [],
   };
   const transaction = async callback => callback({
     replacePendingSubscription: async item => state.subscriptions.set(item.id, item),
@@ -42,7 +43,8 @@ function memoryStore() {
     findSubscriptionById: async id => state.subscriptions.get(id),
     listActiveSubscriptions: async () =>
       [...state.subscriptions.values()].filter(item => item.status === 'active'),
-    saveVerifiedPublication: async value => value,
+    hasPublicationBaseline: async () => state.publications.length > 0,
+    saveVerifiedPublication: async value => { state.publications.push(value); return value; },
     claimDeliveries: async () => state.deliveries,
     cancelDelivery: async key => state.cancelled.push(key),
     markDeliverySent: async () => {},
@@ -185,4 +187,26 @@ test('delivery cannot call providers unless every production gate is verified', 
   });
   await assert.rejects(service.deliverDue(), /disabled/);
   assert.equal(sent, 0);
+});
+
+
+test('initial verified inventory establishes a no-send baseline exactly once', async () => {
+  const store = memoryStore();
+  const service = createPropertyAlertService({
+    store,
+    cryptography: fakeCryptography(),
+    providers: {},
+  });
+  const value = {
+    currentProperties: [{id: 'bluebell', status: 'available', address: '5115 Bluebell Drive'}],
+    publicationId: 'commit-baseline',
+    occurredAt: '2026-11-30T12:00:00Z',
+    sourceUrl: 'https://app.aminvestmentswv.com/properties.json',
+    inventoryHash: 'sha256:baseline',
+  };
+  const baseline = await service.establishNoSendBaseline(value);
+  assert.equal(baseline.baselineOnly, true);
+  assert.deepEqual(baseline.events, []);
+  assert.deepEqual(baseline.deliveries, []);
+  await assert.rejects(service.establishNoSendBaseline(value), /already exists/);
 });
