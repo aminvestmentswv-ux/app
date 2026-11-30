@@ -54,28 +54,35 @@ is included without changing the package scripts.
 - Connected Quo and Gmail tools are Work-account connectors, not credentials
   available inside GitHub Actions or a Cloudflare Worker.
 - The private Cloudflare watch shell is staging-only and has no public enrollment
-  route. Its latest database readiness probe failed during connection setup.
-- The existing `WATCH_DB_PASSWORD` belongs to the restricted readiness setup.
-  Do not broaden or reuse that role for subscriber writes. Create a least-privilege
-  runtime role after connectivity is fixed.
+  route. Its database role is a non-superuser, cannot bypass RLS, and now has only
+  explicit grants on the private alert tables.
+- The latest readiness rerun did not reach the database because Cloudflare API
+  preflight returned HTTP 401. The staging token must be re-authorized before the
+  connection-only probe can be repeated.
 - No ChatGPT Automation currently owns a subscriber watch/send workflow.
 
 
-## November 30 environment diagnosis
+## November 30 environment diagnosis and applied baseline
 
-The connected Supabase account exposes project `AM Property Watch`
-(`dhjgxsphgdmqxiibkiqx`), but its platform status is `INACTIVE`. That explains
-the private Worker readiness probe closing during database connection setup. The
-project must be restored before the schema can be applied or a private runtime
-connection can be verified. Restoring may resume project compute/billing and is
-an owner decision.
+Project `AM Property Watch` (`dhjgxsphgdmqxiibkiqx`) was restored with owner
+approval and is `ACTIVE_HEALTHY`. Migration
+`property_alert_email_sms_private_schema` and the covering foreign-key indexes
+were applied. All seven alert tables live in the non-exposed `property_watch`
+schema, have forced RLS, and revoke access from public, `anon`, and
+`authenticated`. The existing `property_watch_runtime` role is a non-superuser,
+cannot bypass RLS, and receives only explicit table operations.
 
-Existing Actions evidence establishes that the OneSignal app configuration and
-its push-only credential are present, and the Cloudflare staging workflow had
-enough configuration to reach the database TLS connection attempt. It does not
-establish a usable subscriber write role. Repository/source search found no Quo,
-SendGrid, Resend, Mailgun, Gmail, generic email-provider, or SMS-provider runtime
-configuration. Secret values were not read.
+The database delivery switch `email_sms_delivery_enabled` is false. A single
+baseline-only publication was recorded from the current main inventory (173
+properties); it created no listing events, deliveries, subscriptions, or provider
+calls. Post-migration security and health advisors are clean.
+
+The established Cloudflare readiness rerun stopped at account preflight with HTTP
+401 before the Worker or database connection step; its independent cleanup
+succeeded. Re-authorize the existing staging API token, then rerun the connection
+probe. Repository/source search still finds no Quo, SendGrid, Resend, Mailgun,
+Gmail, generic email-provider, or SMS-provider runtime configuration. Secret
+values were not read.
 
 ## Required private backend before deployment
 
@@ -127,7 +134,7 @@ module and schema:
 Use private runtime secret storage, never source files, GitHub Pages, workflow
 logs, or public variables.
 
-- Private database connection for a new least-privilege write role.
+- Re-authorized Cloudflare staging token for the existing least-privilege runtime role.
 - Destination encryption key.
 - Destination lookup pepper.
 - Token hashing/management secret.
