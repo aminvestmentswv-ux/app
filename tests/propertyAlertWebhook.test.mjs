@@ -5,7 +5,9 @@ import {webcrypto} from 'node:crypto';
 import {
   parseQuoMessageWebhook,
   parseSmsWebhook,
+  signQuoWebhookForTest,
   signWebhookForTest,
+  verifyQuoWebhook,
   verifySignedWebhook,
 } from '../src/propertyAlertWebhook.mjs';
 
@@ -31,6 +33,27 @@ test('accepts an exact fresh signed webhook body', async () => {
     secret,
     nowMs,
   }), true);
+});
+
+test('verifies Quo Standard Webhooks headers over the exact raw body', async () => {
+  const quoSecret = 'whsec_' + Buffer.from('0123456789abcdef0123456789abcdef').toString('base64');
+  const deliveryId = 'msg_2P5j2M7k8x';
+  const body = JSON.stringify({type: 'message.received'});
+  const signature = await signQuoWebhookForTest(body, deliveryId, timestamp, quoSecret);
+  const quoHeaders = new Headers({
+    'webhook-id': deliveryId,
+    'webhook-timestamp': timestamp,
+    'webhook-signature': `v1,AAAA ${signature}`,
+  });
+  assert.deepEqual(await verifyQuoWebhook({
+    body, headers: quoHeaders, secret: quoSecret, nowMs,
+  }), {deliveryId, timestamp});
+  await assert.rejects(verifyQuoWebhook({
+    body: body + ' ', headers: quoHeaders, secret: quoSecret, nowMs,
+  }), /mismatch/);
+  await assert.rejects(verifyQuoWebhook({
+    body, headers: quoHeaders, secret: 'not-a-quo-secret', nowMs,
+  }), /secret/);
 });
 
 test('rejects body tampering, wrong secret, stale timestamp, and malformed signatures', async () => {

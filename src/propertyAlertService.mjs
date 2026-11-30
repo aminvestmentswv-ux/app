@@ -77,7 +77,7 @@ export function createPropertyAlertService({
         managementTokenHash: await cryptography.hash(managementToken),
         managementTokenCiphertext: await cryptography.encrypt(managementToken),
         consentedAt: now,
-        source: 'buyer-app',
+        source: context.source ?? 'buyer-app',
         sourceIpHash: context.sourceIp ? await cryptography.hash(context.sourceIp) : null,
         userAgentHash: context.userAgent ? await cryptography.hash(context.userAgent) : null,
       });
@@ -106,6 +106,11 @@ export function createPropertyAlertService({
       });
       // No raw destination, tokens, or record-existence information leaves the service.
       return {status: 'pending-verification'};
+    },
+
+    async resolveVerifiedPropertyByAddress(address) {
+      if (typeof address !== 'string' || !address.trim() || address.length > 500) return null;
+      return store.resolveVerifiedPropertyByAddress(address.trim());
     },
 
     async confirmVerification(token) {

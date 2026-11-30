@@ -1,4 +1,9 @@
-import {parseSmsWebhook, verifySignedWebhook} from './propertyAlertWebhook.mjs';
+import {parseCarrotPropertyAlertForm} from './propertyAlertCarrotForm.mjs';
+import {
+  parseQuoMessageWebhook,
+  verifyQuoWebhook,
+  verifySignedWebhook,
+} from './propertyAlertWebhook.mjs';
 
 const JSON_LIMIT = 16_384;
 const SECURITY_HEADERS = {
@@ -35,7 +40,8 @@ function cors(origin) {
 
 function safeOrigin(request, allowedOrigin) {
   const origin = request.headers.get('origin');
-  if (origin !== allowedOrigin) throw new Error('origin rejected');
+  const allowed = Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin];
+  if (!allowed.includes(origin)) throw new Error('origin rejected');
   return origin;
 }
 
@@ -80,6 +86,7 @@ function unsubscribePage(success) {
 export function createPropertyAlertApi({
   service,
   allowedOrigin = 'https://app.aminvestmentswv.com',
+  allowedCarrotOrigin = ['https://aminvestmentswv.com', 'https://www.aminvestmentswv.com'],
   smsWebhookSecret,
   emailWebhookSecret,
   now = () => Date.now(),
@@ -120,6 +127,28 @@ export function createPropertyAlertApi({
         }
       }
 
+      if (request.method === 'POST' && url.pathname === '/v1/subscriptions/carrot') {
+        let origin;
+        try {
+          origin = safeOrigin(request, allowedCarrotOrigin);
+          if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(
+            request.headers.get('content-type') ?? '',
+          )) throw new Error('content type rejected');
+          const parsed = await parseCarrotPropertyAlertForm(await rawBody(request), {
+            resolvePropertyByAddress: address => service.resolveVerifiedPropertyByAddress(address),
+          });
+          if (!parsed.honeypot) {
+            for (const subscription of parsed.requests) {
+              await service.requestSubscription(subscription, {origin, source: 'carrot-form-16'});
+            }
+          }
+          return json({status: 'pending-verification'}, 202, cors(origin));
+        } catch {
+          return json({error: 'The subscription request could not be accepted.'}, 400,
+            origin ? cors(origin) : {});
+        }
+      }
+
       if (request.method === 'GET' && url.pathname === '/v1/subscriptions/confirm') {
         try {
           const token = url.searchParams.get('token') ?? '';
@@ -143,14 +172,14 @@ export function createPropertyAlertApi({
       if (request.method === 'POST' && url.pathname === '/v1/webhooks/sms') {
         try {
           const body = await rawBody(request);
-          await verifySignedWebhook({
+          const verified = await verifyQuoWebhook({
             body,
             headers: request.headers,
             secret: smsWebhookSecret,
             nowMs: now(),
           });
-          const event = parseSmsWebhook(body);
-          await service.receiveSms(event);
+          const event = parseQuoMessageWebhook(body);
+          await service.receiveSms({...event, eventId: `quo:${verified.deliveryId}`});
           return json({status: 'accepted'}, 202);
         } catch {
           return json({error: 'invalid webhook'}, 401);
