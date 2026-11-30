@@ -196,6 +196,28 @@ export function createPropertyAlertService({
       return {status: 'processed'};
     },
 
+    async establishNoSendBaseline({
+      currentProperties,
+      publicationId,
+      occurredAt,
+      sourceUrl,
+      inventoryHash,
+    }) {
+      if (await store.hasPublicationBaseline()) {
+        throw new Error('publication baseline already exists');
+      }
+      return store.saveVerifiedPublication({
+        publicationId,
+        occurredAt,
+        sourceUrl,
+        inventoryHash,
+        currentProperties,
+        events: [],
+        deliveries: [],
+        baselineOnly: true,
+      });
+    },
+
     async processVerifiedPublication({
       previousProperties,
       currentProperties,
