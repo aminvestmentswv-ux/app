@@ -8,7 +8,7 @@ function scriptedPool(responses = []) {
   const client = {
     async query(sql, params) {
       queries.push({sql: String(sql).replace(/\s+/g, ' ').trim(), params});
-      if (/^begin$|^commit$|^rollback$/.test(String(sql))) return {rows: []};
+      if (/^begin$|^commit$|^rollback$|^set local role property_watch_runtime$/.test(String(sql))) return {rows: []};
       const next = responses.shift();
       if (next instanceof Error) throw next;
       return next ?? {rows: []};
@@ -35,6 +35,7 @@ test('claims due deliveries atomically with skip-locked and bounded attempts', a
   assert.deepEqual(claim.params, [100]);
   assert.match(claim.sql, /attempt_count<8/);
   assert.deepEqual(pool.queries.slice(-2).map(item => item.sql), ['commit', 'release']);
+  assert.ok(pool.queries.some(item => item.sql === 'set local role property_watch_runtime'));
 });
 
 test('transaction rolls back and releases on mutation failure', async () => {
@@ -60,7 +61,18 @@ test('one-property form address resolves only one exact latest-inventory match',
   const pool = scriptedPool([{rows: [{id: 'washington'}]}]);
   const store = createPropertyAlertPostgresStore({pool});
   assert.equal(await store.resolveVerifiedPropertyByAddress('2810 Washington Avenue'), 'washington');
-  assert.match(pool.queries[0].sql, /order by verified_at desc limit 1/);
-  assert.match(pool.queries[0].sql, /limit 2/);
-  assert.match(pool.queries[0].sql, /coming-soon/);
+  const lookup = pool.queries.find(item => /order by verified_at desc limit 1/.test(item.sql));
+  assert.match(lookup.sql, /limit 2/);
+  assert.match(lookup.sql, /coming-soon/);
+});
+
+test('every standalone query assumes the restricted runtime role transaction-locally', async () => {
+  const pool = scriptedPool([{rows: [{present: false}]}]);
+  const store = createPropertyAlertPostgresStore({pool});
+  assert.equal(await store.hasPublicationBaseline(), false);
+  assert.deepEqual(pool.queries.map(item => item.sql), [
+    'begin', 'set local role property_watch_runtime',
+    "select exists(select 1 from property_watch.property_alert_publications where baseline_only=true) as present",
+    'commit', 'release',
+  ]);
 });

@@ -46,6 +46,7 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
     const client = await pool.connect();
     try {
       await client.query('begin');
+      await client.query('set local role property_watch_runtime');
       const value = await callback(client);
       await client.query('commit');
       return value;
@@ -56,6 +57,8 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
       client.release();
     }
   }
+
+  const run = (sql, params = []) => inTransaction(client => client.query(sql, params));
 
   function transactionAdapter(client) {
     return {
@@ -146,14 +149,14 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
 
   return {
     async ready() {
-      const result = await pool.query(`select
+      const result = await run(`select
         to_regclass('${SCHEMA}.property_alert_subscriptions') is not null as schema_ready,
         exists(select 1 from ${SCHEMA}.settings where id=true) as settings_ready`);
       return result.rows[0]?.schema_ready === true && result.rows[0]?.settings_ready === true;
     },
 
     async deliveryEnabled() {
-      const result = await pool.query(`select email_sms_delivery_enabled as enabled
+      const result = await run(`select email_sms_delivery_enabled as enabled
         from ${SCHEMA}.settings where id=true`);
       return result.rows[0]?.enabled === true;
     },
@@ -161,14 +164,14 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
     transaction: callback => inTransaction(client => callback(transactionAdapter(client))),
 
     async isVerifiedProperty(id) {
-      const result = await pool.query(`with latest as (
+      const result = await run(`with latest as (
           select properties from ${SCHEMA}.property_alert_publications order by verified_at desc limit 1
         ) select 1 from latest,jsonb_array_elements(properties) item where item->>'id'=$1 limit 1`, [id]);
       return result.rows.length === 1;
     },
 
     async resolveVerifiedPropertyByAddress(address) {
-      const result = await pool.query(`with latest as (
+      const result = await run(`with latest as (
           select properties from ${SCHEMA}.property_alert_publications order by verified_at desc limit 1
         ) select item->>'id' as id from latest,jsonb_array_elements(properties) item
           where lower(trim(item->>'address'))=lower(trim($1))
@@ -177,33 +180,33 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
     },
 
     async findByVerificationTokenHash(hash) {
-      const result = await pool.query(`select * from ${SCHEMA}.property_alert_subscriptions
+      const result = await run(`select * from ${SCHEMA}.property_alert_subscriptions
         where verification_token_hash=$1`, [hash]);
       return subscription(result.rows[0]);
     },
     async findByManagementTokenHash(hash) {
-      const result = await pool.query(`select * from ${SCHEMA}.property_alert_subscriptions
+      const result = await run(`select * from ${SCHEMA}.property_alert_subscriptions
         where management_token_hash=$1`, [hash]);
       return subscription(result.rows[0]);
     },
     async findSubscriptionById(id) {
-      const result = await pool.query(`select * from ${SCHEMA}.property_alert_subscriptions where id=$1`, [id]);
+      const result = await run(`select * from ${SCHEMA}.property_alert_subscriptions where id=$1`, [id]);
       return subscription(result.rows[0]);
     },
     async findActiveByDestinationHash(channel, hash) {
-      const result = await pool.query(`select * from ${SCHEMA}.property_alert_subscriptions
+      const result = await run(`select * from ${SCHEMA}.property_alert_subscriptions
         where channel=$1 and destination_hash=$2 and status='active' and unsubscribed_at is null`,
       [channel, hash]);
       return result.rows.map(subscription);
     },
     async listActiveSubscriptions() {
-      const result = await pool.query(`select * from ${SCHEMA}.property_alert_subscriptions
+      const result = await run(`select * from ${SCHEMA}.property_alert_subscriptions
         where status='active' and verified_at is not null and unsubscribed_at is null`);
       return result.rows.map(subscription);
     },
 
     async recordProviderEventOnce(event) {
-      const result = await pool.query(`insert into ${SCHEMA}.property_alert_provider_events
+      const result = await run(`insert into ${SCHEMA}.property_alert_provider_events
         (event_id,channel,event_type,received_at,payload_hash,processed_at)
         values ($1,$2,$3,$4,$5,now()) on conflict (event_id) do nothing returning event_id`,
       [event.eventId, event.channel, event.eventType, event.receivedAt, event.payloadHash]);
@@ -211,13 +214,13 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
     },
 
     async hasPublicationBaseline() {
-      const result = await pool.query(`select exists(select 1 from ${SCHEMA}.property_alert_publications
+      const result = await run(`select exists(select 1 from ${SCHEMA}.property_alert_publications
         where baseline_only=true) as present`);
       return result.rows[0]?.present === true;
     },
 
     async latestVerifiedProperties() {
-      const result = await pool.query(`select properties from ${SCHEMA}.property_alert_publications
+      const result = await run(`select properties from ${SCHEMA}.property_alert_publications
         order by verified_at desc limit 1`);
       return result.rows[0]?.properties ?? null;
     },
@@ -283,39 +286,39 @@ export function createPropertyAlertPostgresStore({pool, randomId = () => crypto.
     },
 
     cancelDelivery(key, category) {
-      return pool.query(`update ${SCHEMA}.property_alert_deliveries set
+      return run(`update ${SCHEMA}.property_alert_deliveries set
         state='cancelled-unsubscribed',last_error_category=$2,updated_at=now()
         where idempotency_key=$1 and state='claimed'`, [key, category]);
     },
     markDeliverySent(key, messageId) {
-      return pool.query(`update ${SCHEMA}.property_alert_deliveries set state='sent',
+      return run(`update ${SCHEMA}.property_alert_deliveries set state='sent',
         sent_at=now(),provider_message_id=$2,last_error_category=null,updated_at=now()
         where idempotency_key=$1 and state='claimed'`, [key, messageId]);
     },
     markDeliveryFailed(key, category) {
-      return pool.query(`update ${SCHEMA}.property_alert_deliveries set state='failed',
+      return run(`update ${SCHEMA}.property_alert_deliveries set state='failed',
         available_at=now()+(least(3600,power(2,attempt_count)*30)*interval '1 second'),
         last_error_category=$2,updated_at=now() where idempotency_key=$1 and state='claimed'`,
       [key, category]);
     },
     markDeliveryUncertain(key) {
-      return pool.query(`update ${SCHEMA}.property_alert_deliveries set state='manual-review',
+      return run(`update ${SCHEMA}.property_alert_deliveries set state='manual-review',
         last_error_category='delivery-unknown',updated_at=now()
         where idempotency_key=$1 and state='claimed'`, [key]);
     },
     markVerificationSent(key, messageId) {
-      return pool.query(`update ${SCHEMA}.property_alert_verification_outbox set state='sent',
+      return run(`update ${SCHEMA}.property_alert_verification_outbox set state='sent',
         sent_at=now(),provider_message_id=$2,last_error_category=null,updated_at=now()
         where idempotency_key=$1 and state='claimed'`, [key, messageId]);
     },
     markVerificationFailed(key, category) {
-      return pool.query(`update ${SCHEMA}.property_alert_verification_outbox set state='failed',
+      return run(`update ${SCHEMA}.property_alert_verification_outbox set state='failed',
         available_at=now()+(least(3600,power(2,attempt_count)*30)*interval '1 second'),
         last_error_category=$2,updated_at=now() where idempotency_key=$1 and state='claimed'`,
       [key, category]);
     },
     markVerificationUncertain(key) {
-      return pool.query(`update ${SCHEMA}.property_alert_verification_outbox set state='manual-review',
+      return run(`update ${SCHEMA}.property_alert_verification_outbox set state='manual-review',
         last_error_category='delivery-unknown',updated_at=now()
         where idempotency_key=$1 and state='claimed'`, [key]);
     },
