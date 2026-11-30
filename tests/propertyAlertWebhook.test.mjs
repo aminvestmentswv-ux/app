@@ -3,6 +3,7 @@ import test from 'node:test';
 import {webcrypto} from 'node:crypto';
 
 import {
+  parseQuoMessageWebhook,
   parseSmsWebhook,
   signWebhookForTest,
   verifySignedWebhook,
@@ -74,4 +75,30 @@ test('parses only bounded SMS webhook fields', () => {
     from: '+13045550100',
     text: 'x'.repeat(81),
   })), /payload/);
+});
+
+
+test('parses only inbound Quo messages for the configured AM Investments number', () => {
+  const event = {
+    id: 'EVc67ec998b35c41d388af50799aeeba3e',
+    object: 'event',
+    type: 'message.received',
+    data: {object: {
+      id: 'ACmessage1', object: 'message', direction: 'incoming',
+      from: '+13045550100', to: ['+13048144808'], text: ' STOP ',
+      phoneNumberId: 'PNAVg2GQY7',
+    }},
+  };
+  assert.deepEqual(parseQuoMessageWebhook(JSON.stringify(event)), {
+    eventId: event.id, from: '+13045550100', text: 'STOP',
+  });
+  assert.throws(() => parseQuoMessageWebhook(JSON.stringify({
+    ...event, type: 'message.delivered',
+  })), /invalid Quo/);
+  assert.throws(() => parseQuoMessageWebhook(JSON.stringify({
+    ...event, data: {object: {...event.data.object, phoneNumberId: 'PNother'}},
+  })), /invalid Quo/);
+  assert.throws(() => parseQuoMessageWebhook(JSON.stringify({
+    ...event, data: {object: {...event.data.object, direction: 'outgoing'}},
+  })), /invalid Quo/);
 });
