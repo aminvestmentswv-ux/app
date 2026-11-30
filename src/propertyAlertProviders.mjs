@@ -103,3 +103,204 @@ export function disabledProviders() {
   };
   return {email: disabled, sms: disabled};
 }
+
+
+function safeProviderFailure(status) {
+  return status === 429 || status >= 500 ? 'provider-transient' : 'provider-permanent';
+}
+
+async function providerFetch(fetchImpl, url, options, timeoutMs) {
+  try {
+    return await fetchImpl(url, {
+      ...options,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    // The provider may have accepted the request before the transport failed.
+    // This category must never be automatically retried.
+    throw Object.assign(new Error('provider outcome unknown'), {category: 'delivery-unknown'});
+  }
+}
+
+function validateDeliveryRequest({destination, managementToken, idempotencyKey}) {
+  if (typeof destination !== 'string' || !destination ||
+      typeof managementToken !== 'string' || managementToken.length < 32 ||
+      typeof idempotencyKey !== 'string' || !idempotencyKey) {
+    throw Object.assign(new Error('invalid provider request'), {category: 'invalid-request'});
+  }
+}
+
+export function createQuoSmsProvider({
+  apiKey,
+  from = 'PNAVg2GQY7',
+  endpoint = 'https://api.quo.com/v1/messages',
+  fetchImpl = fetch,
+  timeoutMs = 20_000,
+}) {
+  const target = requireHttps(endpoint, 'Quo endpoint');
+  const token = requireToken(apiKey);
+  if (!/^PN[A-Za-z0-9]+$/.test(from) && !/^\+[1-9]\d{7,14}$/.test(from)) {
+    throw new TypeError('Quo sender must be a phone-number ID or E.164 number');
+  }
+  return {
+    idempotencyMode: 'outbox-no-retry-unknown',
+    async send(request) {
+      validateDeliveryRequest(request);
+      if (!/^\+[1-9]\d{7,14}$/.test(request.destination)) {
+        throw Object.assign(new Error('invalid SMS destination'), {category: 'invalid-request'});
+      }
+      const content = messageText(request.delivery, null);
+      const body = {
+        content: `${content.text} Reply STOP to end.`,
+        from,
+        to: [request.destination],
+      };
+      const response = await providerFetch(fetchImpl, target, {
+        method: 'POST',
+        headers: {
+          authorization: token,
+          'content-type': 'application/json',
+          // Quo does not document provider idempotency. This is correlation only;
+          // the outbox must quarantine an unknown transport result.
+          'x-am-delivery-key': request.idempotencyKey,
+        },
+        body: JSON.stringify(body),
+      }, timeoutMs);
+      if (!response.ok) {
+        throw Object.assign(new Error('provider request failed'), {
+          category: safeProviderFailure(response.status),
+        });
+      }
+      let data;
+      try { data = await response.json(); } catch {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      const messageId = data?.data?.id;
+      if (typeof messageId !== 'string' || !messageId || messageId.length > 300) {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      return {messageId};
+    },
+  };
+}
+
+function encodeBase64Url(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function createGoogleOAuthAccessTokenProvider({
+  clientId,
+  clientSecret,
+  refreshToken,
+  tokenEndpoint = 'https://oauth2.googleapis.com/token',
+  fetchImpl = fetch,
+  clock = () => Date.now(),
+}) {
+  const endpoint = requireHttps(tokenEndpoint, 'Google token endpoint');
+  for (const [name, value] of Object.entries({clientId, clientSecret, refreshToken})) {
+    if (typeof value !== 'string' || value.length < 8 || /[\r\n]/.test(value)) {
+      throw new TypeError(`${name} is missing or malformed`);
+    }
+  }
+  let cached = null;
+  return async () => {
+    if (cached && cached.expiresAt - 60_000 > clock()) return cached.token;
+    const response = await providerFetch(fetchImpl, endpoint, {
+      method: 'POST',
+      headers: {'content-type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+        grant_type: 'refresh_token',
+      }).toString(),
+    }, 20_000);
+    if (!response.ok) {
+      throw Object.assign(new Error('Google token refresh failed'), {
+        category: safeProviderFailure(response.status),
+      });
+    }
+    let payload;
+    try { payload = await response.json(); } catch {
+      throw Object.assign(new Error('Google token response invalid'), {category: 'provider-permanent'});
+    }
+    if (typeof payload?.access_token !== 'string' || payload.access_token.length < 20) {
+      throw Object.assign(new Error('Google token response invalid'), {category: 'provider-permanent'});
+    }
+    const expiresIn = Number(payload.expires_in);
+    cached = {
+      token: payload.access_token,
+      expiresAt: clock() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000,
+    };
+    return cached.token;
+  };
+}
+
+export function createGmailAlertProvider({
+  accessTokenProvider,
+  from = 'aminvestmentswv@gmail.com',
+  endpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+  unsubscribeBaseUrl,
+  fetchImpl = fetch,
+  timeoutMs = 20_000,
+}) {
+  const target = requireHttps(endpoint, 'Gmail endpoint');
+  const unsubscribeBase = requireHttps(unsubscribeBaseUrl, 'unsubscribe base URL');
+  if (typeof accessTokenProvider !== 'function') throw new TypeError('access token provider is required');
+  if (!/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(from)) {
+    throw new TypeError('Gmail sender is invalid');
+  }
+  return {
+    idempotencyMode: 'outbox-no-retry-unknown',
+    async send(request) {
+      validateDeliveryRequest(request);
+      if (!/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(request.destination)) {
+        throw Object.assign(new Error('invalid email destination'), {category: 'invalid-request'});
+      }
+      const unsubscribeUrl = unsubscribeBase +
+        (unsubscribeBase.includes('?') ? '&' : '?') +
+        'token=' + encodeURIComponent(request.managementToken);
+      const content = messageText(request.delivery, unsubscribeUrl);
+      const message = [
+        `From: AM Investments <${from}>`,
+        `To: ${request.destination}`,
+        `Subject: ${content.label} from AM Investments`,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        `List-Unsubscribe: <${unsubscribeUrl}>`,
+        'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+        `X-AM-Delivery-Key: ${request.idempotencyKey}`,
+        '',
+        `${content.text}\r\n\r\nUnsubscribe: ${unsubscribeUrl}`,
+      ].join('\r\n');
+      const accessToken = await accessTokenProvider();
+      const response = await providerFetch(fetchImpl, target, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + requireToken(accessToken),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({raw: encodeBase64Url(message)}),
+      }, timeoutMs);
+      if (!response.ok) {
+        throw Object.assign(new Error('provider request failed'), {
+          category: safeProviderFailure(response.status),
+        });
+      }
+      let payload;
+      try { payload = await response.json(); } catch {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      if (typeof payload?.id !== 'string' || !payload.id || payload.id.length > 300) {
+        throw Object.assign(new Error('provider response invalid'), {category: 'delivery-unknown'});
+      }
+      return {messageId: payload.id};
+    },
+  };
+}
