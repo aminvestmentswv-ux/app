@@ -2,7 +2,7 @@ name: Private watch database readiness
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, codex/consented-email-sms-alerts-draft]
     paths: [.github/workflows/private-watch-readiness.yml]
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   probe:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/consented-email-sms-alerts-draft'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -35,7 +35,7 @@ jobs:
         timeout-minutes: 25
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_WATCH_STAGING_TOKEN }}
-          CF_HYPERDRIVE_ID: ${{ vars.CLOUDFLARE_WATCH_HYPERDRIVE_ID }}
+          CF_HYPERDRIVE_ID: ce9e5a7cf215472b835296c0966c3daf
         run: node run.mjs
       - name: Independent cleanup and privacy verification
         if: always()
