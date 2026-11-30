@@ -3,10 +3,16 @@ export const QUERY = `SELECT current_user='property_watch_runtime' AS correct_ro
 NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AS restricted,
 NOT has_table_privilege(current_user,'property_watch.settings','UPDATE') AS settings_locked,
 NOT has_schema_privilege(current_user,'property_watch','CREATE') AS schema_locked,
-NOT has_table_privilege(current_user,'auth.users','SELECT') AS auth_locked,
+EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='auth' AND c.relname='users' AND c.relkind IN ('r','p')) AS auth_users_exists,
+NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='auth' AND c.relname='users' AND c.relkind IN ('r','p')
+ AND has_table_privilege(current_user,c.oid,'SELECT')) AS auth_locked,
 (SELECT delivery_enabled=false FROM property_watch.settings LIMIT 1) AS delivery_paused
 FROM pg_roles WHERE rolname=current_user`;
-const checks=['correct_role','restricted','settings_locked','schema_locked','auth_locked','delivery_paused'];
+const checks=['correct_role','restricted','settings_locked','schema_locked','auth_users_exists','auth_locked','delivery_paused'];
 export async function probe(makeClient,emit=()=>{}) {
  let client,stage='construct';
  try {
@@ -15,6 +21,7 @@ export async function probe(makeClient,emit=()=>{}) {
   client.connection?.on?.('sslconnect',()=>emit('WATCH_PROBE_MILESTONE_TLS_REQUESTED'));
   stage='connect';await client.connect();emit('WATCH_PROBE_MILESTONE_AUTHENTICATED');stage='query';
   await client.query('BEGIN READ ONLY');
+  await client.query('SET LOCAL ROLE property_watch_runtime');
   await client.query("SET LOCAL statement_timeout='5s'");
   const result=await client.query(QUERY);
   const ok=result.rows.length===1 && checks.every(k=>result.rows[0][k]===true);

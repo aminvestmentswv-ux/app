@@ -1,7 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {probe,handler,QUERY,cronFor}from'./probe.mjs';
-const good={correct_role:true,restricted:true,settings_locked:true,schema_locked:true,auth_locked:true,delivery_paused:true};
+const good={correct_role:true,restricted:true,settings_locked:true,schema_locked:true,auth_users_exists:true,auth_locked:true,delivery_paused:true};
 function fake(row=good,fail=''){const calls=[];return {calls,factory:()=>({on(){},async connect(){calls.push('connect');if(fail==='connect')throw Error('SECRET');},async query(q){calls.push(q);if(fail==='query')throw Error('SECRET');return{rows:row===null?[]:[row]};},async end(){calls.push('end');}})};}
-test('read-only success and close',async()=>{const f=fake();assert.equal(await probe(f.factory),'verified');assert.deepEqual(f.calls,['connect','BEGIN READ ONLY',"SET LOCAL statement_timeout='5s'",QUERY,'ROLLBACK','end']);});
+test('read-only success and close',async()=>{const f=fake();assert.equal(await probe(f.factory),'verified');assert.deepEqual(f.calls,['connect','BEGIN READ ONLY','SET LOCAL ROLE property_watch_runtime',"SET LOCAL statement_timeout='5s'",QUERY,'ROLLBACK','end']);});
+test('dedicated NOINHERIT login assumes restricted role before catalog checks',async()=>{
+ const calls=[],client={on(){},async connect(){calls.push('connect');},async query(q){calls.push(q);
+  if(q===QUERY){
+   assert(calls.includes('SET LOCAL ROLE property_watch_runtime'));
+   assert.doesNotMatch(q,/has_table_privilege\([^,]+,'auth\.users'/);
+   assert.match(q,/has_table_privilege\(current_user,c\.oid,'SELECT'\)/);
+   return {rows:[{...good,auth_users_exists:true}]};
+  }
+  return {rows:[]};
+ },async end(){calls.push('end');}};
+ assert.equal(await probe(()=>client),'verified');
+});
 for(const k of Object.keys(good))test('fails closed '+k,async()=>assert.equal(await probe(fake({...good,[k]:false}).factory),'checks_failed'));
 for(const failure of['connect','query'])test('sanitized '+failure,async()=>{const f=fake(good,failure);assert.equal(await probe(f.factory),failure==='connect'?'connection_failed':'query_failed');assert.equal(f.calls.at(-1),'end');});
 test('missing row',async()=>assert.equal(await probe(fake(null).factory),'checks_failed'));
