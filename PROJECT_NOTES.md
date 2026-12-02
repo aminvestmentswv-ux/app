@@ -1,5 +1,23 @@
 # AM Investments Property App — Progress Notes
 
+
+## November 30, 2026 — Consented email/SMS backend draft
+
+Prepared a review-only domain backend and private schema for explicit email/SMS
+property alerts. It supports all-listing or exact-property scope, Available and
+Coming Soon transitions from an already verified publication, destination
+verification, versioned consent evidence, immediate unsubscribe and SMS STOP,
+deterministic idempotency keys, and a transactional delivery outbox.
+
+This draft does not deploy an enrollment API, configure a provider, add secrets,
+unpause OneSignal, or send messages. Existing OneSignal configuration is
+push-only. Connected Quo/Gmail Work tools are not credentials available to the
+GitHub workflow or a Worker. The private watch staging database probe still needs
+a verified connection and a new least-privilege write role before subscriber data
+can be stored. See docs/EMAIL_SMS_ALERTS_DRAFT.md for deployment gates and exact
+requirements. Root npm tests include the new regression suite.
+
+
 ## November 7, 2026 — Longer publication propagation window and cache diagnostics
 
 Following refresh 42417779099, which received the previous export's HTML after a
