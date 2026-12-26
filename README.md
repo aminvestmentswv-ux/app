@@ -1,5 +1,9 @@
 # AM Investments mobile app
 
+Native store preparation: [submission runbook](docs/STORE_SUBMISSION.md) and
+[listing/privacy working drafts](docs/STORE_LISTING_DRAFT.md). Store builds and
+physical-device acceptance are pending; this is not a submitted store release.
+
 Start with the [standing project rules](docs/PROJECT_RULES.md). The same guide is
 saved in the [AM Investments Property App Space](https://chatgpt.com/space/page_6ad5790192448191bd458c0dd106b1aa).
 
@@ -9,8 +13,10 @@ web from the same TypeScript app.
 
 ## Current state
 
-The app includes 173 verified for-sale property records from the official website:
-4 Available, 6 Coming Soon, and 163 Sold at the latest manual import. It supports
+The release-candidate bundled snapshot includes 176 public for-sale property records
+from the verified website feed checked December 26, 2026 at 8:17 a.m. Eastern:
+4 Available, 5 Coming Soon, 4 Under Contract, and 163 Sold. This count is dated,
+not a promise of the current live inventory. It supports
 address/city search, in-app property details, photo galleries, source listing
 links, and a company call action for Coming Soon properties. The sold archive loads in
 batches. Counts and empty sections come from the saved inventory.
@@ -23,8 +29,10 @@ message. Explicit structured figures on Coming Soon cards are also imported when
 the website publishes them. Measurements for separate homes are not combined or
 inferred from prose.
 
-This is a **dated, bundled website snapshot**, not a live feed. The import time is
-visible in the app, and availability must be confirmed with AM Investments.
+The bundled website snapshot is dated. Installed native apps also request
+the verified feed on launch, foreground return and manual refresh; a stale or
+failed response retains the saved snapshot. The checked time is visible, and
+availability must be confirmed with AM Investments.
 Unknown prices and property facts are omitted. Twelve older records have no
 complete structured location; their exact published titles are retained and the
 missing location is disclosed.
