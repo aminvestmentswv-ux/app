@@ -43,7 +43,7 @@ def upcoming_page(cards=None):
 
 
 class ImportTests(unittest.TestCase):
-    def test_hourly_import_retains_jonquil_owner_correction(self):
+    def test_hourly_import_uses_current_jonquil_pending_status(self):
         url = BASE + '/property/4900-4904-jonquil-drive-charleston-wv/'
         archive = f'<article class="type-property"><a href="{url}">Jonquil</a></article>'
         with tempfile.TemporaryDirectory() as temp:
@@ -56,25 +56,40 @@ class ImportTests(unittest.TestCase):
                 sync(output)
                 sync(output)
             property = json.loads(output.read_text())['properties'][0]
-            self.assertEqual(property['status'], 'available')
+            self.assertEqual(property['status'], 'under-contract')
             self.assertEqual(property['sourceStatus'], 'pending')
-            self.assertEqual(property['statusOverride']['confirmedOn'], '2026-10-18')
+            self.assertNotIn('statusOverride', property)
 
-    def test_owner_correction_does_not_override_future_sold_or_other_properties(self):
-        for status in ['Sold', 'For Sale']:
+    def test_retired_jonquil_correction_preserves_future_status_and_description(self):
+        for status in ['Pending', 'Sold', 'For Sale']:
             property = parse_detail(fixture(status), BASE + '/property/4900-4904-jonquil-drive-charleston-wv/')
             original = property.copy()
             self.assertEqual(apply_owner_overrides([property]), [original])
-        other = parse_detail(fixture('Pending'), URL)
-        original = other.copy()
-        self.assertEqual(apply_owner_overrides([other]), [original])
 
-    def test_owner_correction_removes_outdated_pending_description(self):
-        property = parse_detail(fixture('Pending'), BASE + '/property/4900-4904-jonquil-drive-charleston-wv/')
-        property['description'] = 'Listed price: $74,900. Zillow currently shows the property as pending. Contact Marie to confirm contract status and whether backup offers are being accepted.'
-        apply_owner_overrides([property])
-        self.assertIn('Available, as confirmed by AM Investments', property['description'])
-        self.assertNotIn('pending', property['description'])
+    def test_guarded_owner_correction_for_a_fictional_property(self):
+        # Exercise the retained mechanism independently of historical real listings.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / 'src/data/property-overrides.json'
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({'example-house': {
+                'fromStatus': 'under-contract', 'status': 'available',
+                'confirmedOn': '2026-12-26', 'reason': 'Fictional owner correction',
+                'descriptionReplacements': [{'from': 'A published description.', 'to': 'Updated description.'}]
+            }}))
+            with patch('scripts.sync_properties.ROOT', root):
+                property = parse_detail(fixture('Pending'), URL)
+                apply_owner_overrides([property])
+                self.assertEqual(property['status'], 'available')
+                self.assertEqual(property['sourceStatus'], 'pending')
+                self.assertEqual(property['description'], 'Updated description.')
+                for status in ['Sold', 'For Sale']:
+                    property = parse_detail(fixture(status), URL)
+                    original = property.copy()
+                    self.assertEqual(apply_owner_overrides([property]), [original])
+                other = parse_detail(fixture('Pending'), BASE + '/property/other-house/')
+                original = other.copy()
+                self.assertEqual(apply_owner_overrides([other]), [original])
 
     def test_explicit_status_mapping(self):
         for raw, expected in [('For Sale', 'available'), ('Coming Soon', 'coming-soon'), ('Sold', 'sold'), ('Under Contract', 'under-contract'), ('Pending', 'under-contract')]:
