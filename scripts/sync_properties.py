@@ -289,18 +289,23 @@ def parse_coming_soon(html):
     if not articles:
         raise ValueError("Coming Soon page contains no recognized property cards")
     records, seen = [], set()
+    # The dedicated page may retain a card after it goes under contract.
+    # Accept only explicit status labels; the address-derived ID must not change.
+    card_statuses = {"coming soon": "coming-soon",
+                     "pending": "under-contract", "under contract": "under-contract"}
     for article in articles:
         headings = article.all("h2")
         paragraphs = [clean(p.text()) for p in article.all("p")]
-        if len(headings) != 1 or len(paragraphs) < 3 or paragraphs[0].casefold() != "coming soon":
+        if len(headings) != 1 or len(paragraphs) < 3 or paragraphs[0].casefold() not in card_statuses:
             raise ValueError("Incomplete or unrecognized Coming Soon card")
+        source_status = paragraphs[0].casefold()
         address = clean(headings[0].text())
         location = re.fullmatch(r"(.+?),\s*([A-Z]{2})(?:\s+(\d{5}(?:-\d{4})?))?", paragraphs[1])
         if not address or not location or not location[1].strip() or not all(paragraphs[2:]):
             raise ValueError("Coming Soon card is missing its address, location or description")
         record = {
             "id": "coming-soon-" + re.sub(r"[^a-z0-9]+", "-", f"{address}-{location[1]}".casefold()).strip("-"),
-            "listingType": "sale", "status": "coming-soon", "sourceStatus": "coming soon",
+            "listingType": "sale", "status": card_statuses[source_status], "sourceStatus": source_status,
             "title": address, "address": address, "city": location[1], "state": location[2],
             "locationIncomplete": False, "detailsUrl": COMING_SOON_URL,
             "description": "\n\n".join(intro + paragraphs[2:]), "images": [],

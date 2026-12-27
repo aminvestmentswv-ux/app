@@ -156,6 +156,41 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn('imageUrl', properties[1])
         self.assertIn('Front exterior photo coming soon', properties[1]['description'])
 
+    def test_upcoming_card_status_transition_preserves_stable_id_order_and_facts(self):
+        address, city = '134 7th Street', 'Dunbar, WV'
+        original = parse_coming_soon(upcoming_page(upcoming_card() + upcoming_card(address, city)))
+        self.assertEqual(original[1]['id'], 'coming-soon-134-7th-street-dunbar')
+        for raw in ('Pending', 'UNDER CONTRACT'):
+            with self.subTest(raw=raw):
+                changed = parse_coming_soon(upcoming_page(upcoming_card() +
+                    upcoming_card(address, city, status=raw)))
+                self.assertEqual(changed[0], original[0])
+                self.assertEqual(changed[1], dict(original[1], status='under-contract', sourceStatus=raw.casefold()))
+                self.assertEqual(len(changed), len(original))
+
+    def test_explicit_pending_card_is_counted_once_on_full_sync(self):
+        archive = f'<article class="type-property"><a href="{URL}">House</a></article>'
+        address, city = '134 7th Street', 'Dunbar, WV'
+        card = upcoming_card(address, city)
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'properties.json'
+            def fetch_page(url, cache):
+                if url == COMING_SOON_URL:
+                    return upcoming_page(upcoming_card() + card)
+                return archive if url.endswith('?terms=sale') else fixture(
+                    address=f'{address}<br>{city}', status='Pending')
+            with patch('scripts.sync_properties.fetch', side_effect=fetch_page):
+                sync(output)
+                old = json.loads(output.read_text())
+                card = upcoming_card(address, city, status='Under Contract')
+                sync(output)
+                new = json.loads(output.read_text())
+            self.assertEqual(old['sourcePropertyCount'], new['sourcePropertyCount'])
+            self.assertEqual(new['sourcePropertyCount'], 2)
+            self.assertEqual([p['id'] for p in old['properties']], [p['id'] for p in new['properties']])
+            self.assertEqual([p['status'] for p in old['properties']], ['coming-soon', 'coming-soon'])
+            self.assertEqual([p['status'] for p in new['properties']], ['coming-soon', 'under-contract'])
+
     def test_coming_soon_imports_explicit_specs_without_combining_home_counts(self):
         card = upcoming_card().replace('</article>', '<dl><dt>Bedrooms:</dt><dd>4</dd>'
             '<dt>Bathrooms:</dt><dd>2.5</dd><dt>Square Feet:</dt><dd>2,432</dd></dl></article>')
@@ -209,6 +244,8 @@ class ImportTests(unittest.TestCase):
             valid.replace('<h1 id="upcoming-homes">Coming Soon Properties</h1>', ''),
             upcoming_page(''),
             upcoming_page(upcoming_card(status='For Sale')),
+            upcoming_page(upcoming_card(status='Sold')),
+            upcoming_page(upcoming_card(status='Pending / Coming Soon')),
             upcoming_page(upcoming_card(status='')),
             upcoming_page(upcoming_card(city='WV')),
             upcoming_page(upcoming_card(address='')),
@@ -257,7 +294,8 @@ class ImportTests(unittest.TestCase):
 
     def test_coming_soon_fetch_or_parse_failure_preserves_previous_snapshot(self):
         archive = f'<article class="type-property"><a href="{URL}">House</a></article>'
-        for failure in [RuntimeError('Website request failed'), '<html>Changed markup</html>']:
+        for failure in [RuntimeError('Website request failed'), '<html>Changed markup</html>',
+                        upcoming_page(upcoming_card(status='Unknown'))]:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
                 output = Path(temp) / 'properties.json'
                 original = json.dumps({'previous': 'verified snapshot'})
